@@ -1,6 +1,266 @@
- "use client";
-import { useState } from "react";
-export default function Home(){const [file,setFile]=useState<File|null>(null);const [busy,setBusy]=useState(false);const [url,setUrl]=useState("");const [message,setMessage]=useState("");
-async function handleUpload(){if(!file){setMessage("Choose a JPG, PNG or WebP image first.");return;}if(!["image/jpeg","image/png","image/webp"].includes(file.type)){setMessage("Only JPG, PNG and WebP images are supported.");return;}if(file.size>10*1024*1024){setMessage("The image must be 10 MB or smaller.");return;}setBusy(true);setMessage("");setUrl("");try{const formData=new FormData();formData.append("file",file);const response=await fetch("/api/upload",{method:"POST",body:formData});const result=await response.json() as {url?:string;error?:string};if(!response.ok||!result.url)throw new Error(result.error??"Upload failed. Check Vercel Blob configuration.");setUrl(result.url);setMessage("Upload complete. Copy the direct image URL and test it in Metricool. No post has been created or scheduled.");}catch(error){setMessage(error instanceof Error?error.message:"Upload failed. Check Vercel Blob configuration.");}finally{setBusy(false);}}
-async function copyUrl(){try{await navigator.clipboard.writeText(url);setMessage("Image URL copied.");}catch{setMessage("Copy was blocked. Select and copy the URL manually.");}}
-return <main><p><strong>ACGPN · INTERNAL MEDIA TOOL</strong></p><h1>ACGPN Media Uploader</h1><p>Upload an approved campaign image and get a public direct URL to test with Metricool.</p><p className="note">Only upload material approved for public release. Uploaded images use public storage URLs. This tool does not post or schedule content.</p><label htmlFor="file">Choose an image (JPG, PNG or WebP; maximum 10 MB)</label><input id="file" type="file" accept="image/jpeg,image/png,image/webp" onChange={e=>{setFile(e.target.files?.[0]??null);setUrl("");setMessage("");}}/>{file&&<><p>Selected: {file.name} ({(file.size/1024/1024).toFixed(2)} MB)</p><img className="preview" src={URL.createObjectURL(file)} alt="Selected image preview"/></>}<button onClick={handleUpload} disabled={!file||busy}>{busy?"Uploading…":"Upload image and get link"}</button>{message&&<p className="status" role="status">{message}</p>}{url&&<section className="status"><label htmlFor="image-url">Direct image URL</label><input id="image-url" readOnly value={url} onFocus={e=>e.currentTarget.select()}/><p><a href={url} target="_blank" rel="noreferrer">Open uploaded image</a></p><button onClick={copyUrl}>Copy image URL</button></section>}<p className="small">Security: do not upload private, personal or confidential documents. Anyone with the public URL may be able to view the image.</p></main>}
+"use client";
+
+import { ChangeEvent, DragEvent, useEffect, useRef, useState } from "react";
+
+const allowedTypes = ["image/jpeg", "image/png", "image/webp"];
+const maxSize = 10 * 1024 * 1024;
+
+type UploadStatus = "idle" | "ready" | "uploading" | "success" | "error";
+
+export default function Home() {
+  const [file, setFile] = useState<File | null>(null);
+  const [previewUrl, setPreviewUrl] = useState("");
+  const [url, setUrl] = useState("");
+  const [status, setStatus] = useState<UploadStatus>("idle");
+  const [message, setMessage] = useState("");
+  const [dragActive, setDragActive] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    return () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+    };
+  }, [previewUrl]);
+
+  function selectFile(nextFile: File | null) {
+    setCopied(false);
+    setUrl("");
+    setMessage("");
+
+    if (!nextFile) {
+      setFile(null);
+      setPreviewUrl("");
+      setStatus("idle");
+      return;
+    }
+
+    if (!allowedTypes.includes(nextFile.type)) {
+      setFile(null);
+      setPreviewUrl("");
+      setStatus("error");
+      setMessage("Choose a JPG, PNG or WebP image.");
+      return;
+    }
+
+    if (nextFile.size > maxSize) {
+      setFile(null);
+      setPreviewUrl("");
+      setStatus("error");
+      setMessage("The image must be 10 MB or smaller.");
+      return;
+    }
+
+    setFile(nextFile);
+    setPreviewUrl(URL.createObjectURL(nextFile));
+    setStatus("ready");
+  }
+
+  function handleInput(event: ChangeEvent<HTMLInputElement>) {
+    selectFile(event.target.files?.[0] ?? null);
+  }
+
+  function handleDrop(event: DragEvent<HTMLDivElement>) {
+    event.prevent.preventDefault();
+    setDragActive(false);
+    selectFile(event.dataTransfer.files?.[0] ?? null);
+  }
+
+  async function handleUpload() {
+    if (!file) {
+      setStatus("error");
+      setMessage("Choose an approved image first.");
+      return;
+    }
+
+    setStatus("uploading");
+    setMessage("");
+
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+
+      const response = await fetch("/api/upload", {
+        method: "POST",
+        body: formData,
+      });
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || "Image upload failed.");
+      }
+
+      setUrl(data.url);
+      setStatus("success");
+      setMessage("Your public image link is ready.");
+    } catch (error) {
+      setStatus("error");
+      setMessage(error instanceof Error ? error.message : "Image upload failed.");
+    }
+  }
+
+  async function copyUrl() {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopied(true);
+      setMessage("Image URL copied.");
+    } catch {
+      setMessage("Copy was blocked. Select and copy the URL manually.");
+    }
+  }
+
+  function removeFile() {
+    setFile(null);
+    setPreviewUrl("");
+    setUrl("");
+    setStatus("idle");
+    setMessage("");
+    setCopied(false);
+    if (inputRef.current) inputRef.current.value = "";
+  }
+
+  function formatSize(bytes: number) {
+    if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  return (
+    <main className="shell">
+      <section className="workspace" aria-labelledby="page-title">
+        <header className="topbar">
+          <a className="brand" href="/" aria-label="ACGPN Media Uploader home">
+            <span className="brand-mark" aria-hidden="true">A</span>
+            <span>
+              <strong>ACGPN</strong>
+              <small>Internal media tool</small>
+            </span>
+          </a>
+          <span className="status-pill"><span aria-hidden="true" /> Ready to upload</span>
+        </header>
+
+        <div className="content">
+          <div className="intro">
+            <p className="eyebrow">Campaign assets</p>
+            <h1 id="page-title">Upload campaign image</h1>
+            <p>Get a public direct link for approved artwork before it is scheduled or published.</p>
+          </div>
+
+          <div
+            className={`dropzone ${dragActive ? "drag-active" : ""} ${file ? "has-file" : ""}`}
+            role="button"
+            tabIndex={0}
+            aria-label="Choose an image or drop one here"
+            onClick={() => inputRef.current?.click()}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                inputRef.current?.click();
+              }
+            }}
+            onDragEnter={(event) => { event.preventDefault(); setDragActive(true); }}
+            onDragOver={(event) => event.preventDefault()}
+            onDragLeave={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragActive(false);
+            }}
+            onDrop={handleDrop}
+          >
+            <input
+              ref={inputRef}
+              className="file-input"
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              onChange={handleInput}
+              aria-label="Choose campaign image"
+            />
+
+            {file && previewUrl ? (
+              <div className="preview-layout">
+                <img className="preview-image" src={previewUrl} alt="Selected campaign image preview" />
+                <div className="preview-details">
+                  <div>
+                    <span className="preview-label">Selected image</span>
+                    <strong>{file.name}</strong>
+                    <span>{formatSize(file.size)}</span>
+                  </div>
+                  <button
+                    className="icon-button"
+                    type="button"
+                    onClick={(event) => { event.stopPropagation(); removeFile(); }}
+                    aria-label="Remove selected image"
+                    title="Remove image"
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="dropzone-content">
+                <span className="upload-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 14.5v3A2.5 2.5 0 007.5 20h9a2.5 2.5 0 002.5-2.5v-3" /></svg>
+                </span>
+                <div>
+                  <strong>Drop an image here</strong>
+                  <span>or <u>browse your files</u></span>
+                </div>
+                <small>JPG, PNG or WebP · 10 MB maximum</small>
+              </div>
+            )}
+          </div>
+
+          {status === "error" && (
+            <div className="notice error" role="alert">
+              <span aria-hidden="true">!</span>
+              <p>{message}</p>
+            </div>
+          )}
+
+          {status === "success" && url && (
+            <div className="success-card" aria-live="polite">
+              <div className="success-heading">
+                <span className="success-icon" aria-hidden="true">✓</span>
+                <div>
+                  <strong>Public image link ready</strong>
+                  <p>{message}</p>
+                </div>
+              </div>
+              <div className="url-row">
+                <label htmlFor="image-url">Image URL</label>
+                <div>
+                  <input id="image-url" readOnly value={url} onFocus={(event) => event.target.select()} />
+                  <button type="button" className="copy-button" onClick={copyUrl}>
+                    {copied ? "Copied" : "Copy link"}
+                  </button>
+                </div>
+              </div>
+              <div className="success-actions">
+                <a href={url} target="_blank" rel="noreferrer">Open image <span aria-hidden="true">↗</span></a>
+              </div>
+            </div>
+          )}
+
+          {status !== "success" && (
+            <div className="actions">
+              <button
+                type="button"
+                className="primary-button"
+                disabled={!file || status === "uploading"}
+                onClick={handleUpload}
+              >
+                {status === "uploading" ? (
+                  <><span className="spinner" aria-hidden="true" /> Uploading…</>
+                ) : (
+                  <>Upload and get link <span aria-hidden="true">→</span></>
+                )}
+              </button>
+            </div>
+          )}
+
+          <footer>
+            <span className="footer-icon" aria-hidden="true">⊙</span>
+            <p><strong>Public upload notice</strong> Only upload material approved for public release. URLs are public and should not be shared until approved.</p>
+          </footer>
+        </div>
+      </section>
+    </main>
+  );
+}
